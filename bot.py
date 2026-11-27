@@ -1,157 +1,98 @@
 import os
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import Application, CommandHandler, CallbackQueryHandler, MessageHandler, ContextTypes, filters
+import telebot
+from flask import Flask, request
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-TOKEN = os.environ.get("BOT_TOKEN")
-MY_ID = int(os.environ.get("MY_ID", "0"))
+BOT_TOKEN = os.environ.get("BOT_TOKEN")
+MY_ID = int(os.environ.get("MY_ID"))
 
-# ---------- KEYBOARDS ----------
+bot = telebot.TeleBot(BOT_TOKEN)
+app = Flask(__name__)
+
+user_data = {}
+user_state = {}
 
 def main_menu():
-    keyboard = [
-        [InlineKeyboardButton("Common Problem", callback_data="common")],
-        [InlineKeyboardButton("Deposit Issue", callback_data="Deposit")],
-        [InlineKeyboardButton("Withdraw Issue", callback_data="Withdraw")],
-        [InlineKeyboardButton("Other Help", callback_data="other")],
-    ]
-    return InlineKeyboardMarkup(keyboard)
-
-def common_menu():
-    keyboard = [
-        [InlineKeyboardButton("Deposit", callback_data="Deposit")],
-        [InlineKeyboardButton("Withdraw", callback_data="Withdraw")],
-        [InlineKeyboardButton("Account Problem", callback_data="account")],
-        [InlineKeyboardButton("Payment Not Received", callback_data="payment")],
-        [InlineKeyboardButton("Back", callback_data="back_menu")],
-    ]
-    return InlineKeyboardMarkup(keyboard)
-
-def back_button():
-    keyboard = [[InlineKeyboardButton("Back to Menu", callback_data="back_menu")]]
-    return InlineKeyboardMarkup(keyboard)
-
-def confirm_menu():
-    keyboard = [
-        [InlineKeyboardButton("Yes, Send to Admin", callback_data="confirm_yes")],
-        [InlineKeyboardButton("Cancel", callback_data="cancel")],
-    ]
-    return InlineKeyboardMarkup(keyboard)
-
-# ---------- START ----------
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data.clear()
-    context.user_data["step"] = "menu"
-    await update.message.reply_text(
-        "Welcome! 👋\n\nChoose your problem:",
-        reply_markup=main_menu()
+    markup = InlineKeyboardMarkup()
+    markup.add(
+        InlineKeyboardButton("Common Problems 📋", callback_data="common"),
+        InlineKeyboardButton("Change UID ✏️", callback_data="change_uid")
     )
+    markup.add(InlineKeyboardButton("Contact support", callback_data="contact"))
+    return markup
 
-async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "Use /start to open menu again.",
-        reply_markup=main_menu()
-    )
+@bot.message_handler(commands=['start'])
+def start(message):
+    user_state[message.chat.id] = "ask_uid"
+    bot.send_message(message.chat.id, "Hello dear, before we proceed to your concern, can i have your UID number ?")
 
-# ---------- BUTTON HANDLER ----------
+@bot.message_handler(func=lambda m: True)
+def handle_msg(message):
+    chat_id = message.chat.id
+    text = message.text
 
-async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    data = query.data
-
-    if data == "back_menu":
-        context.user_data.clear()
-        context.user_data["step"] = "menu"
-        await query.edit_message_text(
-            "Welcome! 👋\n\nChoose your problem:",
-            reply_markup=main_menu()
-        )
+    # Admin reply kar raha hai to
+    if chat_id == MY_ID and message.reply_to_message:
         return
 
-    if data == "common":
-        context.user_data["step"] = "common"
-        await query.edit_message_text(
-            "Select your issue:",
-            reply_markup=common_menu()
-        )
+    state = user_state.get(chat_id)
+
+    # 1. UID maang raha hai
+    if state == "ask_uid":
+        user_data[chat_id] = {"uid": text}
+        user_state[chat_id] = "menu"
+        bot.send_message(chat_id, f"Your UID : {text}\n\nSelect a common issue or contact support for further assistance:", reply_markup=main_menu())
         return
 
-    if data in ["Deposit", "Withdraw", "account", "payment", "other"]:
-        context.user_data["issue"] = data
-        context.user_data["step"] = "waiting_details"
-        await query.edit_message_text(
-            f"You selected: {data}\n\n"
-            "Ab apni details bhejo:\n"
-            "1. Name\n"
-            "2. Amount\n"
-            "3. UTR / Transaction ID\n\n"
-            "Example:\nPrahlad, 500, UTR123456",
-            reply_markup=back_button()
-        )
+    # 2. Issue maang raha hai
+    if state == "ask_issue":
+        uid = user_data.get(chat_id, {}).get("uid", "No UID")
+        # Admin ko bhejo
+        bot.send_message(MY_ID, f"🆕 New Support Request\n\nUID: {uid}\nUser: @{message.from_user.username}\nID: {chat_id}\nIssue: {text}")
+        bot.send_message(chat_id, "Your message has been sent to support. They will contact you soon!")
+        user_state[chat_id] = "menu"
         return
 
-    if data == "confirm_yes":
-        issue = context.user_data.get("issue", "Unknown")
-        details = context.user_data.get("details", "No details")
-        user = query.from_user
-        text = (
-            f"🔔 NEW REQUEST\n\n"
-            f"Issue: {issue}\n"
-            f"From: {user.first_name} (@{user.username})\n"
-            f"User ID: {user.id}\n"
-            f"Details:\n{details}"
-        )
-        try:
-            await context.bot.send_message(chat_id=MY_ID, text=text)
-        except Exception as e:
-            print(f"Admin send failed: {e}")
-        context.user_data.clear()
-        await query.edit_message_text(
-            "Done! ✅\nYour request Admin ko bhej di gayi hai.\nAdmin jaldi contact karega.",
-            reply_markup=back_button()
-        )
-        return
+    # Agar kuch aur bheja to start pe bhejo
+    bot.send_message(chat_id, "Please type /start to begin.")
 
-    if data == "cancel":
-        context.user_data.clear()
-        await query.edit_message_text(
-            "Cancelled. ❌\nDobara shuru karne ke liye /start dabao.",
-            reply_markup=main_menu()
-        )
-        return
+@bot.callback_query_handler(func=lambda call: True)
+def handle_btn(call):
+    chat_id = call.message.chat.id
 
-# ---------- MESSAGE HANDLER ----------
+    if call.data == "change_uid":
+        user_state[chat_id] = "ask_uid"
+        bot.send_message(chat_id, "Hello dear, before we proceed to your concern, can i have your UID number ?")
+    
+    elif call.data == "common":
+        bot.send_message(chat_id, "Common Problems:\n1. Deposit Issue\n2. Withdrawal Issue\n3. Account Issue\n\nPlease select Contact support and describe your issue.")
+    
+    elif call.data == "contact":
+        user_state[chat_id] = "ask_issue"
+        markup = InlineKeyboardMarkup()
+        markup.add(InlineKeyboardButton("Back ↩️", callback_data="back"))
+        bot.send_message(chat_id, "Please describe the issue you are experiencing:", reply_markup=markup)
 
-async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    step = context.user_data.get("step", "menu")
-    text = update.message.text
+    elif call.data == "back":
+        bot.send_message(chat_id, f"Your UID : {user_data.get(chat_id, {}).get('uid','')}\n\nSelect a common issue or contact support for further assistance:", reply_markup=main_menu())
 
-    if step != "waiting_details":
-        await update.message.reply_text(
-            "Pehle /start dabake option choose karo.",
-            reply_markup=main_menu()
-        )
-        return
+    bot.answer_callback_query(call.id)
 
-    context.user_data["details"] = text
-    context.user_data["step"] = "confirm"
-    issue = context.user_data.get("issue", "Unknown")
-    await update.message.reply_text(
-        f"Confirm karo:\n\nIssue: {issue}\nDetails: {text}\n\nAdmin ko bheju?",
-        reply_markup=confirm_menu()
-    )
+@app.route('/' + BOT_TOKEN, methods=['POST'])
+def webhook():
+    json_str = request.get_data().decode('UTF-8')
+    update = telebot.types.Update.de_json(json_str)
+    bot.process_new_updates([update])
+    return "OK", 200
 
-# ---------- MAIN ----------
-
-def main():
-    app = Application.builder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(CommandHandler("help", help_cmd))
-    app.add_handler(CallbackQueryHandler(button))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    print("Bot is running...")
-    app.run_polling()
+@app.route('/')
+def index():
+    return "Bot is Live!", 200
 
 if __name__ == "__main__":
-    main()
+    port = int(os.environ.get("PORT", 10000))
+    webhook_url = os.environ.get("RENDER_EXTERNAL_URL")
+    if webhook_url:
+        bot.remove_webhook()
+        bot.set_webhook(url=webhook_url + '/' + BOT_TOKEN)
+    app.run(host="0.0.0.0", port=port)
