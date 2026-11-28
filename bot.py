@@ -1,17 +1,15 @@
 import os
+import time
+import threading
 import telebot
-from flask import Flask, request
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-BOT_TOKEN = os.environ.get("BOT_TOKEN")
-ADMIN_IDS = [int(x.strip()) for x in os.environ.get("MY_ID", "").split(",") if x.strip().isdigit()]
+BOT_TOKEN = os.getenv("BOT_TOKEN", "")
+MY_ID_RAW = os.getenv("MY_ID", "8920643547,8504282924")
+ADMIN_IDS = [int(x.strip()) for x in MY_ID_RAW.split(",") if x.strip().isdigit()]
 
 bot = telebot.TeleBot(BOT_TOKEN)
-app = Flask(__name__)
-
 user_data = {}
-user_state = {}
-reply_map = {}
 
 def main_menu():
     markup = InlineKeyboardMarkup()
@@ -19,82 +17,100 @@ def main_menu():
         InlineKeyboardButton("Common Problems 📋", callback_data="common"),
         InlineKeyboardButton("Change UID ✏️", callback_data="change_uid")
     )
-    markup.add(InlineKeyboardButton("Contact support", callback_data="contact"))
+    markup.add(InlineKeyboardButton("Contact support", callback_data="support"))
     return markup
+
+def back_menu():
+    markup = InlineKeyboardMarkup()
+    markup.add(InlineKeyboardButton("Back ↩️", callback_data="back"))
+    return markup
+
+def auto_delete(chat_id, msg_id, delay=10):
+    def _del():
+        time.sleep(delay)
+        try:
+            bot.delete_message(chat_id, msg_id)
+        except:
+            pass
+    threading.Thread(target=_del, daemon=True).start()
+
+def send_sent_msg(chat_id):
+    m = bot.send_message(chat_id, "Your message has been sent to support. They will contact you soon!")
+    auto_delete(chat_id, m.message_id, 10)
+    return m
+
+def get_user_id_from_reply(msg):
+    try:
+        if msg.text and "ID:" in msg.text:
+            return int(msg.text.split("ID:")[1].split("\n")[0].strip())
+        if msg.caption and "ID:" in msg.caption:
+            return int(msg.caption.split("ID:")[1].split("\n")[0].strip())
+    except:
+        pass
+    return None
+
+def forward_to_admins(user_id, uid, username, issue_text, content_type="text", file_id=None):
+    header = f"🆕 New Support Request\n\nUID: {uid}\nUser: {username}\nID: {user_id}\nIssue: {issue_text}\n\n--- Reply karne ke liye is message pe Reply dabao ---"
+    for admin in ADMIN_IDS:
+        try:
+            if content_type == "photo":
+                bot.send_photo(admin, file_id, caption=header)
+            elif content_type == "video":
+                bot.send_video(admin, file_id, caption=header)
+            elif content_type == "document":
+                bot.send_document(admin, file_id, caption=header)
+            else:
+                bot.send_message(admin, header)
+        except Exception as e:
+            print(f"Admin {admin} ko nahi gaya: {e}")
 
 @bot.message_handler(commands=['start'])
 def start(message):
-    user_state[message.chat.id] = "ask_uid"
-    bot.send_message(message.chat.id, "Hello dear, before we proceed to your concern, can i have your UID number ?")
+    user_data[message.chat.id] = {"uid": "", "state": "awaiting_uid"}
+    bot.send_message(message.chat.id, "Welcome! 👋\nPlease enter your UID:", reply_markup=back_menu())
 
-@bot.message_handler(func=lambda m: True)
-def handle_msg(message):
-    chat_id = message.chat.id
-    text = message.text or ""
-
-    # ADMIN REPLY - User ko wapas bhejo
-    if chat_id in ADMIN_IDS:
-        if message.reply_to_message:
-            user_chat_id = reply_map.get(message.reply_to_message.message_id)
-            if user_chat_id:
-                if text:
-                    bot.send_message(user_chat_id, f"Admin: {text}")
-                bot.send_message(chat_id, "✅ Reply user ko bhej diya gaya")
-                return
-        bot.send_message(chat_id, "Reply karne ke liye user ke message pe Reply dabake likho.")
-        return
-
-    state = user_state.get(chat_id)
-
-    if state == "ask_uid":
-        user_data[chat_id] = {"uid": text}
-        user_state[chat_id] = "menu"
-        bot.send_message(chat_id, f"Your UID : {text}\n\nSelect a common issue or contact support for further assistance:", reply_markup=main_menu())
-        return
-
-    if state == "ask_issue":
-        uid = user_data.get(chat_id, {}).get("uid", "No UID")
-        for admin_id in ADMIN_IDS:
-            sent = bot.send_message(admin_id, f"🆕 New Support Request\n\nUID: {uid}\nUser: @{message.from_user.username}\nID: {chat_id}\nIssue: {text}\n\n--- Reply karne ke liye is message pe Reply dabao ---")
-            reply_map[sent.message_id] = chat_id
-        bot.send_message(chat_id, "Your message has been sent to support. They will contact you soon!")
-        user_state[chat_id] = "menu"
-        return
-
-    bot.send_message(chat_id, "Please type /start to begin.")
-
-@bot.callback_query_handler(func=lambda call: True)
-def handle_btn(call):
+@bot.callback_query_handler(func=lambda c: True)
+def buttons(call):
     chat_id = call.message.chat.id
-    if call.data == "change_uid":
-        user_state[chat_id] = "ask_uid"
-        bot.send_message(chat_id, "Hello dear, before we proceed to your concern, can i have your UID number ?")
+    if call.data == "back":
+        user_data[chat_id] = {"uid": user_data.get(chat_id, {}).get("uid", ""), "state": None}
+        bot.send_message(chat_id, "Select an option:", reply_markup=main_menu())
+    elif call.data == "change_uid":
+        user_data[chat_id] = {"uid": "", "state": "awaiting_uid"}
+        bot.send_message(chat_id, "Please enter your new UID:")
     elif call.data == "common":
-        bot.send_message(chat_id, "Common Problems:\n1. Deposit Issue\n2. Withdrawal Issue\n3. Account Issue\n\nPlease select Contact support and describe your issue.")
-    elif call.data == "contact":
-        user_state[chat_id] = "ask_issue"
-        markup = InlineKeyboardMarkup()
-        markup.add(InlineKeyboardButton("Back ↩️", callback_data="back"))
-        bot.send_message(chat_id, "Please describe the issue you are experiencing:", reply_markup=markup)
-    elif call.data == "back":
-        bot.send_message(chat_id, f"Your UID : {user_data.get(chat_id, {}).get('uid','')}\n\nSelect a common issue or contact support for further assistance:", reply_markup=main_menu())
+        bot.send_message(chat_id, "Common Problems:\n\n1. Deposit not credited\n2. Withdrawal pending\n3. UID wrong\n4. Account login issue\n\nAgar inme se nahi hai to Contact support dabao.", reply_markup=main_menu())
+    elif call.data == "support":
+        user_data[chat_id] = {"uid": user_data.get(chat_id, {}).get("uid", ""), "state": "awaiting_issue"}
+        bot.send_message(chat_id, "Please describe the issue you are experiencing:", reply_markup=back_menu())
     bot.answer_callback_query(call.id)
 
-@app.route('/' + BOT_TOKEN, methods=['POST'])
-def webhook():
-    json_str = request.get_data().decode('UTF-8')
-    update = telebot.types.Update.de_json(json_str)
-    bot.process_new_updates([update])
-    return "OK", 200
+@bot.message_handler(content_types=['text'], func=lambda m: m.chat.id in ADMIN_IDS and m.reply_to_message is not None)
+def admin_reply_text(message):
+    user_id = get_user_id_from_reply(message.reply_to_message)
+    if user_id:
+        try:
+            bot.send_message(user_id, f"Support Reply:\n\n{message.text}")
+            m = bot.send_message(message.chat.id, "✅ Reply user ko bhej diya gaya")
+            auto_delete(message.chat.id, m.message_id, 10)
+        except Exception as e:
+            bot.send_message(message.chat.id, f"❌ Nahi gaya: {e}")
+    else:
+        bot.send_message(message.chat.id, "❌ Is message pe Reply dabake likho, direct mat likho.")
 
-@app.route('/')
-def index():
-    return "Bot is Live!", 200
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 10000))
-    webhook_url = os.environ.get("RENDER_EXTERNAL_URL")
-    if webhook_url:
-        bot.remove_webhook()
-        bot.set_webhook(url=webhook_url + '/' + BOT_TOKEN)
-    app.run(host="0.0.0.0", port=port)
+@bot.message_handler(content_types=['photo', 'video', 'document'], func=lambda m: m.chat.id in ADMIN_IDS)
+def admin_reply_media(message):
+    if not message.reply_to_message:
+        bot.send_message(message.chat.id, "❌ Photo/Video pe Reply dabake bhejo.")
+        return
+    user_id = get_user_id_from_reply(message.reply_to_message)
+    if not user_id:
+        return
+    try:
+        cap = message.caption if message.caption else ""
+        if message.content_type == 'photo':
+            bot.send_photo(user_id, message.photo[-1].file_id, caption=cap)
+        elif message.content_type == 'video':
+            bot.send_video(user_id, message.video.file_id, caption=cap)
+        elif message.content_type == 'document':
+            bot.send_document(user_id, message.document.file_id, caption=
