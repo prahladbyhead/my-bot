@@ -113,4 +113,50 @@ def admin_reply_media(message):
         elif message.content_type == 'video':
             bot.send_video(user_id, message.video.file_id, caption=cap)
         elif message.content_type == 'document':
-            bot.send_document(user_id, message.document.file_id, caption=
+            bot.send_document(user_id, message.document.file_id, caption=cap)
+        m = bot.send_message(message.chat.id, "✅ Photo/Video user ko bhej diya gaya")
+        auto_delete(message.chat.id, m.message_id, 10)
+    except Exception as e:
+        bot.send_message(message.chat.id, f"❌ Nahi gaya: {e}")
+
+@bot.message_handler(content_types=['text'])
+def user_text(message):
+    if message.chat.id in ADMIN_IDS:
+        return
+    data = user_data.get(message.chat.id, {"uid": "", "state": None})
+    state = data.get("state")
+    if state == "awaiting_uid":
+        data["uid"] = message.text.strip()
+        data["state"] = None
+        user_data[message.chat.id] = data
+        bot.send_message(message.chat.id, f"Your UID : {data['uid']}\n\nIf you need any further assistance, please choose an option below:", reply_markup=main_menu())
+    elif state == "awaiting_issue":
+        uid = data.get("uid", "N/A")
+        username = f"@{message.from_user.username}" if message.from_user.username else "No username"
+        forward_to_admins(message.chat.id, uid, username, message.text, "text")
+        send_sent_msg(message.chat.id)
+        data["state"] = None
+        user_data[message.chat.id] = data
+    else:
+        bot.send_message(message.chat.id, "Please press /start to begin.", reply_markup=main_menu())
+
+@bot.message_handler(content_types=['photo', 'video', 'document'])
+def user_media(message):
+    if message.chat.id in ADMIN_IDS:
+        return
+    data = user_data.get(message.chat.id, {"uid": "", "state": None})
+    uid = data.get("uid", "N/A")
+    username = f"@{message.from_user.username}" if message.from_user.username else "No username"
+    caption = message.caption if message.caption else "Photo/Video bheja hai"
+    if message.content_type == 'photo':
+        forward_to_admins(message.chat.id, uid, username, caption, "photo", message.photo[-1].file_id)
+    elif message.content_type == 'video':
+        forward_to_admins(message.chat.id, uid, username, caption, "video", message.video.file_id)
+    elif message.content_type == 'document':
+        forward_to_admins(message.chat.id, uid, username, caption, "document", message.document.file_id)
+    send_sent_msg(message.chat.id)
+    data["state"] = None
+    user_data[message.chat.id] = data
+
+print("Bot started...")
+bot.infinity_polling()
